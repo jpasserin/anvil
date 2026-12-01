@@ -1034,7 +1034,7 @@
 
 <script>
 "use strict";
-const APP_VERSION = "41";          // keep equal to CACHE in sw.js; bump every change
+const APP_VERSION = "42";          // keep equal to CACHE in sw.js; bump every change
 const SCHEMA_VERSION = 7;
 const LSKEY = "anvil.db";
 
@@ -1895,7 +1895,7 @@ function goalState(g, wk) {
   const rev = goalRev(g, wk), tiers = goalTiers(rev);
   const val = goalWeekVal(g, DB.exercises, DB.logs, wk);
   return { g, wk, rev, tiers, val, medal: goalMedalOf(val, tiers),
-           n: goalExIds(g, DB.exercises).length };
+           n: goalExIds(g, DB.exercises, wk).length };
 }
 // A month's target is the sum of its days' share of whatever weekly goal that day fell under,
 // so changing the goal mid-month is reflected honestly rather than retro-applied.
@@ -3008,7 +3008,7 @@ function goalSetWeekRev(g, wk, nr) {
   revs.push(Object.assign({}, nr, { from: wk }));
   revs.sort((a, b) => a.from < b.from ? -1 : 1);
   const same = (a, b) => (a.target || 0) === (b.target || 0) && (a.silver || 0) === (b.silver || 0)
-    && (a.gold || 0) === (b.gold || 0) && !!a.bonus === !!b.bonus;
+    && (a.gold || 0) === (b.gold || 0) && !!a.bonus === !!b.bonus && selKey(a.sel) === selKey(b.sel);
   g.revs = revs.filter((r, i) => i === 0 || !same(r, revs[i - 1]));
   return g;
 }
@@ -3021,9 +3021,16 @@ const avgOver = (map, from, to) => {
 /* Which exercises count. `all` tracks the whole library, a category tracks
    itself as it grows, and exIds pin individual ones — the union of the three,
    so "all of Core plus Walking" is one goal rather than two. */
-function goalExIds(g, exercises) {
+/* A week can count its own list: a revision with `sel` ({ all, cats, exIds })
+   overrides the goal's for the weeks it covers. Without a week, or for a week
+   that was never given one, the goal's own list is what counts. */
+const goalSel = (g, wk) => { const r = wk ? goalRev(g, wk) : null; return r && r.sel ? r.sel : g; };
+// two lists compared by what they pick, not by the order they were clicked in
+const selKey = x => x ? JSON.stringify([!!x.all, (x.cats || []).slice().sort(), (x.exIds || []).slice().sort()]) : "";
+function goalExIds(g, exercises, wk) {
   const live = exercises.filter(e => !e.arch);
   if (!g) return [];
+  g = goalSel(g, wk);
   if (g.all) return live.map(e => e.id);
   const cats = g.cats || [], ids = new Set(g.exIds || []);
   live.forEach(e => { if (cats.includes(e.cat)) ids.add(e.id); });
@@ -3031,7 +3038,7 @@ function goalExIds(g, exercises) {
 }
 // the week's combined total, in the goal's own metric
 function goalWeekVal(g, exercises, rows, wk) {
-  const ids = new Set(goalExIds(g, exercises));
+  const ids = new Set(goalExIds(g, exercises, wk));
   if (!ids.size) return 0;
   const byId = Object.fromEntries(exercises.map(e => [e.id, e]));
   const end = ymd(addDays(fromYmd(wk), 6));
@@ -3048,7 +3055,7 @@ function goalWeekBreakdown(g, exercises, rows, wk) {
   const end = ymd(addDays(fromYmd(wk), 6));
   const m = EX_METRICS[g.metric === "dist" ? "dist" : "time"];
   const acc = {};
-  goalExIds(g, exercises).forEach(id => {
+  goalExIds(g, exercises, wk).forEach(id => {
     const e = byId[id] || {};
     acc[id] = { id, name: e.name || "?", art: e.art, cat: e.cat, val: 0, n: 0, secs: 0, days: {} };
   });
@@ -3071,7 +3078,7 @@ function goalWeekMin(g, exercises, wk) {
   const t = goalTiers(goalRev(g, wk));
   if (!t || !(t.bronze > 0)) return 0;
   if (g.metric !== "dist") return t.bronze;
-  const speeds = goalExIds(g, exercises)
+  const speeds = goalExIds(g, exercises, wk)
     .map(id => (exercises.find(e => e.id === id) || {}).kmh || 0).filter(v => v > 0);
   if (!speeds.length) return 0;
   return t.bronze / (speeds.reduce((a, b) => a + b, 0) / speeds.length) * 60;
@@ -3114,7 +3121,7 @@ function goalMedalRuns(g, exercises, rows) {
    zero, the run you have yet to start. One goal is named even when the exercise
    is in several: the tile is a third of a row wide, not a report. */
 function exGoalMedal(e) {
-  const g = liveGoals().find(x => goalExIds(x, DB.exercises).includes(e.id));
+  const g = liveGoals().find(x => goalExIds(x, DB.exercises, weekKeyOf(new Date())).includes(e.id));
   if (!g) return null;
   const runs = goalMedalRuns(g, DB.exercises, DB.logs);
   const m = MEDALS.find(x => runs[x.k].cur > 0) || MEDAL.bronze;
@@ -4646,9 +4653,10 @@ function editGoal(g) {
   const cur = { target: goalToInput({ metric }, raw.target),
                 silver: goalToInput({ metric }, raw.silver),
                 gold: goalToInput({ metric }, raw.gold) };
-  let all = g ? !!g.all : false;
-  let cats = g ? (g.cats || []).slice() : [];
-  let exIds = g ? (g.exIds || []).slice() : [];
+  const sel0 = g ? goalSel(g, wk) : null;
+  let all = sel0 ? !!sel0.all : false;
+  let cats = sel0 ? (sel0.cats || []).slice() : [];
+  let exIds = sel0 ? (sel0.exIds || []).slice() : [];
   const live = DB.exercises.filter(e => !e.arch).sort((a, b) => a.ord - b.ord);
   openSheet(`
     <h3>${isNew ? "New weekly goal" : "Edit goal"}</h3>
@@ -4742,9 +4750,14 @@ function editGoal(g) {
       if (isNew) {
         DB.goals.push(Object.assign({ id: uid("gl"), ord: DB.goals.length, arch: false, revs: [nr] }, patch));
       } else {
+        // a changed list applies from this week on: earlier weeks that were
+        // counting the goal's own list keep it, pinned on their revision
+        const old = { all: !!g.all, cats: (g.cats || []).slice(), exIds: (g.exIds || []).slice() };
+        if (selKey(old) !== selKey(proto)) g.revs.forEach(r => { if (r.from < wk && !r.sel) r.sel = old; });
         Object.assign(g, patch);
-        // one revision per week: editing twice in a week replaces, it doesn't stack
-        g.revs = g.revs.filter(r => r.from !== wk).concat([nr]).sort((a, b) => a.from < b.from ? -1 : 1);
+        // one revision per week: editing twice in a week replaces, it doesn't stack;
+        // and this is "from now on", so a one-week edit queued for later goes too
+        g.revs = g.revs.filter(r => r.from < wk).concat([nr]).sort((a, b) => a.from < b.from ? -1 : 1);
       }
       save(true); closeSheet(); renderAll(); toast(isNew ? "Goal created" : "Saved");
     };
@@ -5257,22 +5270,22 @@ function renderCal() {
    ✎ that changes that goal for that week alone (goalSetWeekRev). */
 let revWk = null;                 // the Monday on show; null means last week
 function renderWeekReview() {
-  const lastMon = ymd(addDays(fromYmd(weekKeyOf(new Date())), -7));
+  const thisMon = weekKeyOf(new Date());
+  const lastMon = ymd(addDays(fromYmd(thisMon), -7));
   const first = firstLogDate();
-  const show = !!first && first <= ymd(addDays(fromYmd(lastMon), 6));
-  $("reviewCard").classList.toggle("hide", !show);
-  if (!show) return;
+  $("reviewCard").classList.toggle("hide", !first);
+  if (!first) return;
   const minWk = weekKeyOf(fromYmd(first));
-  if (!revWk || revWk > lastMon) revWk = lastMon;
+  if (!revWk || revWk > thisMon) revWk = lastMon;
   if (revWk < minWk) revWk = minWk;
   const wk = revWk;
-  const ago = Math.round((fromYmd(lastMon) - fromYmd(wk)) / (7 * 86400000)) + 1;
-  $("revTitle").textContent = ago === 1 ? "Last week" : ago + " weeks ago";
+  const ago = Math.round((fromYmd(thisMon) - fromYmd(wk)) / (7 * 86400000));
+  $("revTitle").textContent = ago === 0 ? "This week" : ago === 1 ? "Last week" : ago + " weeks ago";
   const wm = weekMedal(wk);
   $("revLab").textContent = (wm ? MEDAL[wm].ic + " " : "")
     + fromYmd(wk).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
   $("revPrev").disabled = wk <= minWk;
-  $("revNext").disabled = wk >= lastMon;
+  $("revNext").disabled = wk >= thisMon;
   $("reviewToday").innerHTML = weekCardHTML(wk);
   $("reviewToday").querySelectorAll("[data-wkedit]").forEach(b => b.onclick = () => {
     const g = DB.goals.find(x => x.id === b.dataset.wkedit);
@@ -5323,7 +5336,7 @@ function editGoalWeek(g, wk) {
   const u = goalUnit(g);
   openSheet(`
     <h3>${esc(g.ic || "🎯")} ${esc(g.name)}</h3>
-    <div class="hint" style="margin-top:0">Week of ${esc(when)} only. Every other week keeps its own targets.</div>
+    <div class="hint" style="margin-top:0">Week of ${esc(when)} only. Every other week keeps its own targets and exercises.</div>
     <div class="field" style="margin-top:12px"><label>Targets (${u})</label>
       <div class="tierrow">
         <div class="field"><label for="wgT" style="font-size:11px">🥉 bronze</label>
@@ -5335,10 +5348,41 @@ function editGoalWeek(g, wk) {
       </div></div>
     <div class="field toggle"><span>Bonus goal<br><small class="muted">That week's medal ignores it</small></span>
       <label class="switch"><input type="checkbox" id="wgBonus" ${rev.bonus ? "checked" : ""}><span class="sl"></span></label></div>
+    <div class="field"><label>Exercises that count <span id="wgCount" class="muted"></span></label>
+      <div class="gpick" id="wgCats"></div>
+      <div class="gpick" id="wgEx" style="margin-top:8px"></div></div>
     <div class="btnrow">
       <button class="btn sec" id="wgCancel">Cancel</button>
       <button class="btn" id="wgSave">Save</button>
     </div>`, () => {
+    // the same picker as the goal editor, starting from what that week counts
+    const s0 = goalSel(g, wk);
+    let all = !!s0.all, cats = (s0.cats || []).slice(), exIds = (s0.exIds || []).slice();
+    const live = DB.exercises.filter(e => !e.arch).sort((a, b) => a.ord - b.ord);
+    const paint = () => {
+      $("wgCats").innerHTML = `<button data-all="1" class="${all ? "on" : ""}">Everything</button>`
+        + CATS.map(c => `<button data-cat="${c.id}" class="${
+            !all && cats.includes(c.id) ? "on" : ""}" ${all ? "disabled" : ""}>${esc(c.name)}</button>`).join("");
+      $("wgEx").innerHTML = all ? "" : live.map(e => `<button data-ex="${e.id}" class="${
+        exIds.includes(e.id) || cats.includes(e.cat) ? "on " : ""}${
+        g.metric === "dist" && !(e.kmh > 0) && !e.gps ? "nod" : ""}" ${
+        cats.includes(e.cat) ? "disabled" : ""}>${esc(e.name)}</button>`).join("");
+      const n = goalExIds({ all, cats, exIds }, DB.exercises).length;
+      $("wgCount").textContent = n ? `· ${n} selected` : "· none yet";
+      $("wgCats").querySelectorAll("[data-cat]").forEach(b => b.onclick = () => {
+        const c = b.dataset.cat;
+        if (cats.includes(c)) cats = cats.filter(x => x !== c);
+        else { cats.push(c); exIds = exIds.filter(id => (exById(id) || {}).cat !== c); }
+        paint();
+      });
+      $("wgCats").querySelector("[data-all]").onclick = () => { all = !all; paint(); };
+      $("wgEx").querySelectorAll("[data-ex]").forEach(b => b.onclick = () => {
+        const id = b.dataset.ex;
+        exIds = exIds.includes(id) ? exIds.filter(x => x !== id) : exIds.concat([id]);
+        paint();
+      });
+    };
+    paint();
     $("wgCancel").onclick = closeSheet;
     $("wgSave").onclick = () => {
       const t = +$("wgT").value || 0;
@@ -5346,6 +5390,10 @@ function editGoalWeek(g, wk) {
       const nr = { target: goalFromInput(g, t), silver: goalFromInput(g, +$("wgS").value || 0),
                    gold: goalFromInput(g, +$("wgG").value || 0) };
       if ($("wgBonus").checked) nr.bonus = true;
+      const sel = { all, cats, exIds };
+      if (!goalExIds(sel, DB.exercises).length) { toast("Pick at least one exercise", "err"); return; }
+      // only a list that differs from the goal's own is pinned on the week
+      if (selKey(sel) !== selKey(g)) nr.sel = sel;
       goalSetWeekRev(g, wk, nr);
       save(true); closeSheet(); renderAll(); toast("Saved for the week of " + when);
     };
