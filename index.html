@@ -346,8 +346,16 @@
   .segc button{background:none;border:none;color:var(--muted);font:inherit;font-size:11.5px;font-weight:600;
     padding:5px 7px;border-radius:7px;cursor:pointer;white-space:nowrap;}
   .segc button.on{background:var(--card2);color:var(--txt, inherit);box-shadow:0 0 0 1px var(--line);}
-  .glegend{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:11px;color:var(--muted);margin-top:6px;}
-  .glegend i{display:inline-block;width:10px;height:3px;border-radius:2px;margin-right:5px;vertical-align:middle;}
+  /* the History switches are one button that rotates through its modes */
+  .ctrls .segc button{display:flex;align-items:center;gap:5px;max-width:170px;padding:5px 9px;}
+  .ctrls .segc .cycl{overflow:hidden;text-overflow:ellipsis;}
+  .ctrls .segc .cyci{opacity:.55;font-size:10px;}
+  /* weight / waist scale: a faint line per unit, its number at the left edge */
+  .mgrid{position:relative;}
+  .mgrid .gl{position:absolute;left:2px;transform:translateY(-50%);font-size:9px;color:var(--muted);
+    line-height:1;pointer-events:none;text-shadow:0 0 3px var(--card),0 0 3px var(--card);}
+  /* the goal sheet's exercise tab keeps the size of its week tab */
+  #gbPaneEx{overflow-y:auto;align-content:start;}
   #bodyCard .stat.tap{cursor:pointer;-webkit-tap-highlight-color:transparent;}
   #bodyCard .stat.tap:active{opacity:.7;}
   .bandlab{display:flex;justify-content:space-between;font-size:9.5px;color:var(--muted);}
@@ -1046,7 +1054,7 @@
 
 <script>
 "use strict";
-const APP_VERSION = "43";          // keep equal to CACHE in sw.js; bump every change
+const APP_VERSION = "44";          // keep equal to CACHE in sw.js; bump every change
 const SCHEMA_VERSION = 7;
 const LSKEY = "anvil.db";
 
@@ -1622,6 +1630,12 @@ function speedSanity(ex, km, secs) {
            // already uses whenever nothing was measured at all
            estKm: ex.kmh * (secs / 3600),
            off: Math.round(Math.abs(1 - ratio) * 100) };
+}
+// a rotating switch's next mode after `cur`, wrapping; from an unknown one, the first
+function cycNext(keys, cur) { const i = keys.indexOf(cur); return keys[(i + 1) % keys.length]; }
+// gridline spacing for a chart covering `span` units: 1, 2, 5, 10, 20… so about eight lines at most
+function gridStep(span) {
+  for (let s = 1; ; s *= 10) for (const m of [1, 2, 5]) if (span / (s * m) <= 8) return s * m;
 }
 /*</pure>*/
 function toast(msg, kind) {
@@ -4469,11 +4483,10 @@ function openGoalBreak(st) {
     const d = Math.round((midnight() - fromYmd(k)) / 86400000);
     return d <= 0 ? "today" : d === 1 ? "yesterday" : d < 7 ? d + " days ago" : md(fromYmd(k));
   };
-  const exList = counted.length ? counted.map(e => `<div class="logrow gbrow" data-gbex="${e.id}" style="--catc:${catColor(e.cat)};cursor:pointer">
+  const exList = counted.length ? `<div class="exgrid">${counted.map(e => `<div class="extile" data-gbex="${e.id}" style="--catc:${catColor(e.cat)}">
       <div class="a">${art(e.art)}</div>
-      <div class="b"><div class="n">${esc(e.name)}</div>
-        <div class="s">${lastOn[e.id] ? "last done " + ago(lastOn[e.id]) : "never done"}</div></div>
-      <div class="v">›</div></div>`).join("")
+      <div class="n">${esc(e.name)}</div>
+      <div class="w">${lastOn[e.id] ? ago(lastOn[e.id]) : "never"}</div></div>`).join("")}</div>`
     : `<div class="empty">No exercises in this goal.</div>`;
   openSheet(`<h3>${g.ic || "🎯"} ${esc(g.name)}</h3>
     ${/* the card under this already carries the total against the tier, so the
@@ -4511,6 +4524,11 @@ function openGoalBreak(st) {
       <button class="btn sec" id="gbEdit">Edit goal</button>
       <button class="btn" id="gbOk">Close</button></div>`, () => {
     $("gbTabs").querySelectorAll("[data-gbt]").forEach(b => b.onclick = () => {
+      /* The sheet stays the size the week tab gave it: the exercise grid gets
+         exactly that height, scrolling if it needs more, blank if it needs less,
+         so flipping tabs doesn't make the sheet jump. */
+      const wp = $("gbPaneWeek");
+      if (!wp.classList.contains("hide")) $("gbPaneEx").style.height = wp.offsetHeight + "px";
       $("gbTabs").querySelectorAll("[data-gbt]").forEach(x => x.classList.toggle("on", x === b));
       $("gbPaneWeek").classList.toggle("hide", b.dataset.gbt !== "week");
       $("gbPaneEx").classList.toggle("hide", b.dataset.gbt !== "ex");
@@ -5150,15 +5168,28 @@ function measureChart(map, from, to, o) {
     if (bot > top) bandRect = `<rect x="0" y="${top}" width="${W}" height="${(bot - top).toFixed(1)}"
       fill="var(--good)" opacity=".10"/>`;
   }
-  return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" style="width:100%;height:150px;display:block"
+  /* A faint line at every whole unit in view (71, 72, 73 kg…), thinned to every
+     2, 5, 10… when the range is wide so there are never more than about eight.
+     The numbers sit in HTML over the chart: text inside a stretched SVG would
+     be squashed with it. */
+  const dlo = o.disp(lo), dhi = o.disp(hi);
+  const step = gridStep(dhi - dlo);
+  let glines = "", glabs = "";
+  for (let v = Math.ceil(dlo / step) * step; v <= dhi; v += step) {
+    const f = (dhi - v) / (dhi - dlo), y = (f * H).toFixed(1);
+    glines += `<line x1="0" y1="${y}" x2="${W}" y2="${y}" stroke="#9aa3b2" stroke-width="1" opacity=".22" vector-effect="non-scaling-stroke"/>`;
+    glabs += `<span class="gl" style="top:${(f * 100).toFixed(2)}%">${+v.toFixed(1)}</span>`;
+  }
+  return `<div class="mgrid"><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" style="width:100%;height:150px;display:block"
       role="img" aria-label="${esc(o.label)}">
       ${bandRect}
+      ${glines}
       <polyline points="${line}" fill="none" stroke="var(--accent)" stroke-width="2"
         stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
-    </svg>
+    </svg>${glabs}</div>
     <div class="bandlab" style="margin-top:4px">
       <span>${fromYmd(ymd(new Date(x0))).toLocaleDateString(undefined, { month: "short", day: "numeric" })}</span>
-      <span>${(Math.round(o.disp(lo) * 10) / 10).toFixed(1)}–${(Math.round(o.disp(hi) * 10) / 10).toFixed(1)} ${o.unit}${range ? " · shaded = " + o.bandLab : ""}</span>
+      <span>${o.unit}${range ? " · shaded = " + o.bandLab : ""}</span>
       <span>${fromYmd(ymd(new Date(x1))).toLocaleDateString(undefined, { month: "short", day: "numeric" })}</span>
     </div>`;
 }
@@ -5174,10 +5205,13 @@ const HIST_UI_KEY = "anvil.ui.hist";
 let histUI = (() => { try { return JSON.parse(localStorage.getItem(HIST_UI_KEY) || "{}") || {}; } catch (e) { return {}; } })();
 histUI = Object.assign({ actMode: "all", actRange: "3m", bodyMetric: "w", bodyRange: "3m" }, histUI);
 const saveHistUI = () => { try { localStorage.setItem(HIST_UI_KEY, JSON.stringify(histUI)); } catch (e) { /* per-device nicety */ } };
-function segc(elId, opts, cur, onPick) {
+/* A one-button switch: it says the mode it is in, and a tap moves on to the
+   next one, wrapping round. An unknown current value reads as the first. */
+function cyc(elId, opts, cur, onPick) {
   const el = $(elId);
-  el.innerHTML = opts.map(([k, lab]) => `<button data-k="${k}" class="${k === cur ? "on" : ""}">${lab}</button>`).join("");
-  el.querySelectorAll("[data-k]").forEach(b => b.onclick = () => onPick(b.dataset.k));
+  const at = opts.find(o => o[0] === cur) || opts[0];
+  el.innerHTML = `<button class="on" data-k="${at[0]}" title="Tap for the next one"><span class="cycl">${at[1]}</span><span class="cyci">↻</span></button>`;
+  el.firstChild.onclick = () => onPick(cycNext(opts.map(o => o[0]), at[0]));
 }
 // the first day a range covers; all time starts at the first log (or the first measurement)
 function rangeFrom(r, first) {
@@ -5188,13 +5222,17 @@ function rangeFrom(r, first) {
 const HIST_COLORS = ["#3b82f6", "#f59e0b", "#10b981", "#ec4899", "#8b5cf6", "#06b6d4", "#ef4444", "#84cc16"];
 /* Activity over the range. Up to three months it is drawn by day; a year or
    more by week, since 365 daily spikes read as noise. "All" is minutes against
-   the daily (or weekly) share of the week's goal. "Each goal" puts every goal
-   on one scale by drawing it as a share of its own bronze target, so a 5 km
-   goal and a 10 minute one can sit on the same chart: the dashed line is 100%. */
+   the daily (or weekly) share of the week's goal; the left switch then steps
+   through the goals one at a time, each in its own unit against its bronze. */
 function renderActivity() {
-  const r = histUI.actRange, mode = histUI.actMode;
-  segc("actMode", [["all", "All"], ["goals", "Each goal"]], mode, k => { histUI.actMode = k; saveHistUI(); renderActivity(); });
-  segc("actRange", HIST_RANGES.map(x => [x[0], RANGE_SHORT[x[0]]]), r, k => { histUI.actRange = k; saveHistUI(); renderActivity(); });
+  const r = histUI.actRange;
+  const goals = liveGoals();
+  // a goal since deleted (or the old "goals" setting) falls back to All
+  const g1 = goals.find(g => g.id === histUI.actMode);
+  const mode = g1 ? "goal" : "all";
+  cyc("actMode", [["all", "All"]].concat(goals.map(g => [g.id, esc((g.ic ? g.ic + " " : "") + g.name)])), g1 ? g1.id : "all",
+    k => { histUI.actMode = k; saveHistUI(); renderActivity(); });
+  cyc("actRange", HIST_RANGES.map(x => [x[0], RANGE_SHORT[x[0]]]), r, k => { histUI.actRange = k; saveHistUI(); renderActivity(); });
   $("actTitle").textContent = { "3w": "Last 3 weeks", "3m": "Last 3 months", "1y": "Last year", all: "All time" }[r] || "Last 3 months";
   const tk = todayStr();
   const from = rangeFrom(r, firstLogDate());
@@ -5205,30 +5243,38 @@ function renderActivity() {
   else for (let d = fromYmd(from); ymd(d) <= tk; d = addDays(d, 1)) keys.push(ymd(d));
   if (keys.length < 2) { $("chart90").innerHTML = `<div class="empty">Not enough history for this range yet.</div>`; return; }
   const span = k => weekly ? [k, ymd(addDays(fromYmd(k), 6))] : [k, k];
-  let series, target;
+  let series, target, tline = null, unit;
   if (mode === "all") {
     const vals = keys.map(k => { const [a, b] = span(k); return rangeSecs(a, b) / 60; });
     target = weekly ? weekGoalMin(weekKeyOf(new Date())) : weekGoalMin(weekKeyOf(new Date())) / 7;
     series = [{ name: "Minutes", color: "#3b82f6", vals, fill: true }];
+    unit = "minutes";
   } else {
+    /* One goal in its own unit — minutes or km — with its bronze bar as the
+       dashed line. The bar follows the goal's history: a week it was raised
+       steps up, and the weeks before it existed have neither line nor bar. */
     const byId = Object.fromEntries(DB.exercises.map(e => [e.id, e]));
-    series = liveGoals().map((g, i) => ({ g, name: (g.ic ? g.ic + " " : "") + g.name, color: HIST_COLORS[i % HIST_COLORS.length],
-      vals: keys.map(k => {
-        const wk = weekKeyOf(fromYmd(k)), t = goalTiers(goalRev(g, wk));
-        if (!t) return null;                         // the goal wasn't live yet
-        const [a, b] = span(k);
-        const ids = new Set(goalExIds(g, DB.exercises, wk));
-        const m = EX_METRICS[g.metric === "dist" ? "dist" : "time"];
-        const v = logsBetween(a, b).reduce((x, l) => x + (ids.has(l.exId) ? m.of(l, byId[l.exId] || {}) : 0), 0);
-        return v / (weekly ? t.bronze : t.bronze / 7) * 100;
-      }) })).filter(x => x.vals.some(v => v != null));
-    target = 100;
-    if (!series.length) { $("chart90").innerHTML = `<div class="empty">No goals in this range.</div>`; return; }
+    const m = EX_METRICS[g1.metric === "dist" ? "dist" : "time"];
+    tline = [];
+    const vals = keys.map(k => {
+      const wk = weekKeyOf(fromYmd(k)), t = goalTiers(goalRev(g1, wk));
+      if (!t) { tline.push(null); return null; }   // the goal wasn't live yet
+      tline.push(weekly ? t.bronze : t.bronze / 7);
+      const [a, b] = span(k);
+      const ids = new Set(goalExIds(g1, DB.exercises, wk));
+      return logsBetween(a, b).reduce((x, l) => x + (ids.has(l.exId) ? m.of(l, byId[l.exId] || {}) : 0), 0);
+    });
+    const i = goals.indexOf(g1);
+    // amber is the bronze line's colour, so a goal never gets it
+    const pal = HIST_COLORS.filter(c => c !== "#f59e0b");
+    series = [{ name: g1.name, color: pal[i % pal.length], vals, fill: true }];
+    unit = g1.metric === "dist" ? "km" : "minutes";
+    target = 0;
+    if (!vals.some(v => v != null)) { $("chart90").innerHTML = `<div class="empty">This goal didn't exist yet in this range.</div>`; return; }
   }
   const W = 300, H = 100, n = keys.length;
-  const all = series.flatMap(x => x.vals.filter(v => v != null));
-  // a single huge day shouldn't flatten everything else: cap goal shares at 3× target
-  const top = mode === "goals" ? Math.min(300, Math.max(120, ...all)) : Math.max(1, target, ...all);
+  const all = series.flatMap(x => x.vals.filter(v => v != null)).concat((tline || []).filter(v => v != null));
+  const top = Math.max(mode === "all" ? 1 : 0.1, target, ...all);
   const X = i => (i / (n - 1)) * W, Y = v => H - (Math.min(v, top) / top) * H;
   let grid = "";
   keys.forEach((k, i) => {
@@ -5251,16 +5297,16 @@ function renderActivity() {
     + series.map(sr => path(sr.vals).map(seg => (sr.fill ? `<polygon points="${seg[0].split(",")[0]},${H} ${seg.join(" ")} ${seg[seg.length - 1].split(",")[0]},${H}" fill="${sr.color}" opacity=".15"/>` : "")
         + `<polyline points="${seg.join(" ")}" fill="none" stroke="${sr.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>`).join("")).join("")
     + (gy != null ? `<line x1="0" y1="${gy.toFixed(1)}" x2="${W}" y2="${gy.toFixed(1)}" stroke="#fbbf24" stroke-width="1.5" stroke-dasharray="4 3" vector-effect="non-scaling-stroke"/>` : "")
+    + (tline ? path(tline).map(seg => `<polyline points="${seg.join(" ")}" fill="none" stroke="#fbbf24" stroke-width="1.5" stroke-dasharray="4 3" vector-effect="non-scaling-stroke"/>`).join("") : "")
     + `</svg>
-    <div class="bandlab" style="margin-top:4px"><span>${md(keys[0])}</span><span>${
-      mode === "all" ? (weekly ? "minutes a week" : "minutes a day") : "% of bronze, " + (weekly ? "by week" : "by day")}</span><span>${md(keys[n - 1])}</span></div>`
-    + (mode === "goals" ? `<div class="glegend">${series.map(sr => `<span><i style="background:${sr.color}"></i>${esc(sr.name)}</span>`).join("")}</div>` : "");
+    <div class="bandlab" style="margin-top:4px"><span>${md(keys[0])}</span><span>${unit} ${weekly ? "a week" : "a day"}${
+      mode === "goal" ? " · dashed = bronze" : ""}</span><span>${md(keys[n - 1])}</span></div>`;
 }
 // weight or waist over the range, healthy band shaded behind
 function renderBodyHist() {
   const m = histUI.bodyMetric, r = histUI.bodyRange;
-  segc("bodyMetric", [["w", "Weight"], ["ws", "Waist"]], m, k => { histUI.bodyMetric = k; saveHistUI(); renderBodyHist(); });
-  segc("bodyRange", HIST_RANGES.map(x => [x[0], RANGE_SHORT[x[0]]]), r, k => { histUI.bodyRange = k; saveHistUI(); renderBodyHist(); });
+  cyc("bodyMetric", [["w", "Weight"], ["ws", "Waist"]], m, k => { histUI.bodyMetric = k; saveHistUI(); renderBodyHist(); });
+  cyc("bodyRange", HIST_RANGES.map(x => [x[0], RANGE_SHORT[x[0]]]), r, k => { histUI.bodyRange = k; saveHistUI(); renderBodyHist(); });
   const w = m !== "ws";
   const map = w ? DB.weights : DB.waists;
   $("bodyTitle").textContent = w ? "Weight" : "Waist";
