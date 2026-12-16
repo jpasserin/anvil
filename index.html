@@ -347,7 +347,14 @@
     padding:5px 7px;border-radius:7px;cursor:pointer;white-space:nowrap;}
   .segc button.on{background:var(--card2);color:var(--txt, inherit);box-shadow:0 0 0 1px var(--line);}
   /* the History switches are one button that rotates through its modes */
-  .ctrls .segc button{display:flex;align-items:center;gap:5px;max-width:170px;padding:5px 9px;}
+  .ctrls .segc button{display:flex;align-items:center;gap:5px;max-width:130px;padding:5px 9px;}
+  /* the Smooth switch: a small track and knob, accent when on */
+  .ctrls .segc button.tog:not(.on){color:var(--muted);background:none;box-shadow:none;}
+  .tsw{position:relative;flex:none;width:22px;height:12px;border-radius:6px;background:var(--line);transition:background .15s;}
+  .tsw::after{content:"";position:absolute;top:2px;left:2px;width:8px;height:8px;border-radius:50%;
+    background:var(--muted);transition:left .15s,background .15s;}
+  .tog.on .tsw{background:var(--accent);}
+  .tog.on .tsw::after{left:12px;background:#fff;}
   .ctrls .segc .cycl{overflow:hidden;text-overflow:ellipsis;}
   .ctrls .segc .cyci{opacity:.55;font-size:10px;}
   /* weight / waist scale: a faint line per unit, its number at the left edge */
@@ -798,7 +805,8 @@
     </div>
 
     <div class="card">
-      <h2>Monthly hours <span class="act" style="color:var(--muted);cursor:default">faint = <span id="prevYrLab"></span></span></h2>
+      <h2><span id="monTitle">Monthly hours</span> <span class="act" style="color:var(--muted);cursor:default">faint = <span id="prevYrLab"></span></span></h2>
+      <div class="ctrls"><div class="segc" id="monMode"></div></div>
       <div class="hchart" id="yrMonthChart"></div>
     </div>
 
@@ -806,6 +814,7 @@
       <h2 id="actTitle">Last 3 months</h2>
       <div class="ctrls">
         <div class="segc" id="actMode"></div>
+        <div class="segc" id="actSmooth"></div>
         <div class="segc" id="actRange"></div>
       </div>
       <div id="chart90"></div>
@@ -815,6 +824,7 @@
       <h2 id="bodyTitle">Weight</h2>
       <div class="ctrls">
         <div class="segc" id="bodyMetric"></div>
+        <div class="segc" id="bodySmooth"></div>
         <div class="segc" id="bodyRange"></div>
       </div>
       <div id="histBody"></div>
@@ -1054,8 +1064,8 @@
 
 <script>
 "use strict";
-const APP_VERSION = "46";          // keep equal to CACHE in sw.js; bump every change
-const SCHEMA_VERSION = 7;
+const APP_VERSION = "47";          // keep equal to CACHE in sw.js; bump every change
+const SCHEMA_VERSION = 8;
 const LSKEY = "anvil.db";
 
 /* =====================================================================
@@ -1095,6 +1105,11 @@ const ART = {
     + `<path d="M56 31l4 21M57 36l14 9M60 52L48 66l4 10"/>`,
   rowmachine: `<path d="M14 84h74"/><circle cx="20" cy="62" r="9"/>` + H(64,30)
     + `<path d="M62 37l-8 23M60 42L34 52M32 52h-6M54 60L32 64l-4 14"/>`,
+  // an elliptical trainer: the figure upright on the pedals, hands on the poles,
+  // the dashed oval is the path the feet trace
+  elliptical: `<path d="M16 88h66M74 88L68 20"/>` + H(42,16)
+    + `<path d="M42 23v29M42 30l14 8 12-14M42 52l-8 16 4 14M42 52l12 12-2 18M30 82h12M48 82h12"/>`
+    + `<ellipse cx="46" cy="82" rx="20" ry="5" stroke-width="3" opacity=".42" stroke-dasharray="5 5"/>`,
   box: H(44,17) + `<path d="M44 24v28M44 30l30 3M44 30l-10 10 8-10M44 52L32 72v16M44 52l14 20v16"/>`,
 
   /* --- dumbbell --- */
@@ -1146,6 +1161,9 @@ const ART = {
     + `<circle cx="76" cy="62" r="7" fill="currentColor" stroke="none"/>` + GND(90),
   bicycle: H(50,54) + `<path d="M64 82L54 60M64 82L46 64l-10 10M64 82l20-10M58 66l-12-4"/>` + GND(90),
   superman: H(24,62) + `<path d="M30 70q22-10 44-2M32 66L12 52M74 68l18-16"/>` + GND(90),
+  // the Pilates "teaser": sitting balanced on the mat, legs and arms raised in a V
+  pilates: H(28,40) + `<path d="M32 47l16 33M36 54l30-6M48 80l30-32"/>`
+    + `<path d="M10 86h80" stroke-width="3" opacity=".3"/>`,
   deadbug: H(18,76) + `<path d="M26 78h36M34 78l-6-28M62 78l8-26M62 78L48 66"/>` + GND(90),
 
   /* --- stretch --- */
@@ -1210,6 +1228,7 @@ const DEFAULT_EXERCISES = [
   ["Cycling", "cardio", 20*M, "bike", 0, 7.5],
   ["Rowing", "cardio", 10*M, "rowmachine", 0, 7.0],
   ["Shadow Boxing", "cardio", 3*M, "box", 0, 7.8, 0, 60],
+  ["Elliptical", "cardio", 20*M, "elliptical", 0, 5.0],
   // dumbbell
   ["Bicep Curl", "dumbbell", M, "curl", 1, 3.5, 0, 25],
   ["Hammer Curl", "dumbbell", M, "hammer", 0, 3.5, 0, 25],
@@ -1243,6 +1262,7 @@ const DEFAULT_EXERCISES = [
   ["Bicycle Crunch", "core", M, "bicycle", 0, 4.3, 0, 40],
   ["Superman", "core", 45, "superman", 0, 3.0],
   ["Dead Bug", "core", M, "deadbug", 0, 3.0, 0, 20],
+  ["Pilates", "core", 30*M, "pilates", 0, 3.0],
   // stretch
   ["Hamstring Stretch", "stretch", M, "hamstring", 0, 2.3],
   ["Shoulder Stretch", "stretch", 45, "shoulderstr", 0, 2.3],
@@ -1309,13 +1329,18 @@ let DB = null;
 let seq = 0;
 const uid = p => `${p}_${Date.now().toString(36)}_${(seq++).toString(36)}`;
 
-function seedExercises() {
-  return DEFAULT_EXERCISES.map(([name, cat, dur, a, fav, met, kmh, rate], i) =>
-    ({ id: uid("ex"), name, cat, dur, art: a, fav: !!fav, ord: i, arch: false, note: "",
-       met, load: 0, rate: rate || 0, kmh: kmh || 0, sets: 1, setRest: 60,
-       // GPS defaults on for the ones whose whole point is covering ground
-       lead: DEF_LEAD, gps: (kmh || 0) > 0, cues: Object.assign({}, DEF_CUES) }));
+function exFromDef([name, cat, dur, a, fav, met, kmh, rate], ord) {
+  return { id: uid("ex"), name, cat, dur, art: a, fav: !!fav, ord, arch: false, note: "",
+    met, load: 0, rate: rate || 0, kmh: kmh || 0, sets: 1, setRest: 60,
+    // GPS defaults on for the ones whose whole point is covering ground
+    lead: DEF_LEAD, gps: (kmh || 0) > 0, cues: Object.assign({}, DEF_CUES) };
 }
+function seedExercises() { return DEFAULT_EXERCISES.map((d, i) => exFromDef(d, i)); }
+/* Exercises added to the shipped library after people already had one. A
+   library seeded before gets them once, on the update that ships them — keyed
+   by the schema version it was on, so one you delete afterwards stays deleted —
+   and never twice under the same name, whatever the case. */
+const LIBRARY_ADDS = { 8: ["Pilates", "Elliptical"] };
 /* Resolve DEF_GOALS against a real library. Names that aren't there are
    dropped rather than pinned to nothing, so a goal always has something to
    count — and a goal with an empty selection is dropped entirely. */
@@ -1355,6 +1380,7 @@ const DEF_MET_BY_NAME = Object.fromEntries(DEFAULT_EXERCISES.map(d => [d[0], d[5
 const DEF_KMH_BY_NAME = Object.fromEntries(DEFAULT_EXERCISES.map(d => [d[0], d[6] || 0]));
 const DEF_RATE_BY_NAME = Object.fromEntries(DEFAULT_EXERCISES.map(d => [d[0], d[7] || 0]));
 function migrate(d) {
+  const was = d.v || 0;
   d.v = SCHEMA_VERSION;
   d.logs = d.logs || [];
   d.routines = d.routines || [];
@@ -1423,6 +1449,14 @@ function migrate(d) {
   });
   delete d.weekGoals;
   delete d.settings.weeklyGoalMin;
+  Object.keys(LIBRARY_ADDS).forEach(v => {
+    if (was >= +v) return;
+    LIBRARY_ADDS[v].forEach(name => {
+      if (d.exercises.some(e => String(e.name).toLowerCase() === name.toLowerCase())) return;
+      const def = DEFAULT_EXERCISES.find(x => x[0] === name);
+      if (def) d.exercises.push(exFromDef(def, d.exercises.reduce((m, e) => Math.max(m, e.ord || 0), -1) + 1));
+    });
+  });
   return d;
 }
 // the earliest logged day in a database that isn't loaded yet, for migration
@@ -1633,6 +1667,32 @@ function speedSanity(ex, km, secs) {
 }
 // a rotating switch's next mode after `cur`, wrapping; from an unknown one, the first
 function cycNext(keys, cur) { const i = keys.indexOf(cur); return keys[(i + 1) % keys.length]; }
+/* Smoothing for the charts: each point becomes the average of itself and the
+   points up to `half` either side that exist — at the ends there are fewer, so
+   the window shrinks rather than inventing values past today or before the
+   first day. A null (a day before a goal existed) stays a gap and is never
+   averaged into its neighbours. */
+function smoothSeries(vals, half) {
+  const h = half == null ? 3 : half;
+  return vals.map((v, i) => {
+    if (v == null) return null;
+    let s = 0, n = 0;
+    for (let j = Math.max(0, i - h); j <= Math.min(vals.length - 1, i + h); j++)
+      if (vals[j] != null) { s += vals[j]; n++; }
+    return s / n;
+  });
+}
+/* The same for measurements, which come on irregular days: each weigh-in is
+   averaged with every other one taken within `days` days of it. pts are
+   [time ms, value], sorted. */
+function smoothByDate(pts, days) {
+  const w = (days == null ? 3 : days) * 86400000 + 3600000;   // an hour's slack for DST days
+  return pts.map(([t]) => {
+    let s = 0, n = 0;
+    pts.forEach(([u, v]) => { if (Math.abs(u - t) <= w) { s += v; n++; } });
+    return [t, s / n];
+  });
+}
 // gridline spacing for a chart covering `span` units: 1, 2, 5, 10, 20… so about eight lines at most
 function gridStep(span) {
   for (let s = 1; ; s *= 10) for (const m of [1, 2, 5]) if (span / (s * m) <= 8) return s * m;
@@ -3071,6 +3131,33 @@ function goalWeekVal(g, exercises, rows, wk) {
   const m = EX_METRICS[g.metric === "dist" ? "dist" : "time"];
   return rows.reduce((s, l) => s + (ids.has(l.exId) && l.date >= wk && l.date <= end
     ? m.of(l, byId[l.exId] || {}) : 0), 0);
+}
+/* One goal's total between two days, in its own unit (minutes or km). Each
+   log counts under the exercise list its own week had, so a list changed in
+   March doesn't reach back into February. */
+function goalSumBetween(g, exercises, rows, from, to) {
+  const byId = Object.fromEntries(exercises.map(e => [e.id, e]));
+  const m = EX_METRICS[g.metric === "dist" ? "dist" : "time"];
+  const sets = {};
+  return rows.reduce((s, l) => {
+    if (l.date < from || l.date > to) return s;
+    const wk = weekKeyOf(fromYmd(l.date));
+    const ids = sets[wk] || (sets[wk] = new Set(goalExIds(g, exercises, wk)));
+    return s + (ids.has(l.exId) ? m.of(l, byId[l.exId] || {}) : 0);
+  }, 0);
+}
+/* What one goal asks of a month: its bronze, a seventh per day, for every day
+   it was live and on or after the day you started. */
+function goalMonthTarget(g, y, m) {
+  const s = startDate();
+  let t = 0;
+  for (let d = 1; d <= daysInMonth(y, m); d++) {
+    const day = new Date(y, m, d);
+    if (s && ymd(day) < s) continue;
+    const tr = goalTiers(goalRev(g, weekKeyOf(day)));
+    if (tr) t += tr.bronze / 7;
+  }
+  return t;
 }
 /* Where that total actually came from. A bar can only say how far along you
    are; the first question it provokes is "from what?", so this splits the week
@@ -5150,8 +5237,10 @@ function weightChart(days) {
    day keys (either may be ""), with the healthy band shaded behind it. */
 function measureChart(map, from, to, o) {
   const keys = Object.keys(map || {}).sort();
-  const pts = keys.filter(k => (!from || k >= from) && (!to || k <= to)).map(k => [fromYmd(k).getTime(), map[k]]);
+  let pts = keys.filter(k => (!from || k >= from) && (!to || k <= to)).map(k => [fromYmd(k).getTime(), map[k]]);
   if (pts.length < 2) return `<div class="empty">Two ${o.what} in this range and the chart appears.</div>`;
+  // each reading averaged with the others taken within 3 days of it
+  if (o.smooth) pts = smoothByDate(pts, 3);
   const W = 300, H = 120;
   const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
   const x0 = Math.min(...xs), x1 = Math.max(...xs);
@@ -5189,7 +5278,7 @@ function measureChart(map, from, to, o) {
     </svg>${glabs}</div>
     <div class="bandlab" style="margin-top:4px">
       <span>${fromYmd(ymd(new Date(x0))).toLocaleDateString(undefined, { month: "short", day: "numeric" })}</span>
-      <span>${o.unit}${range ? " · shaded = " + o.bandLab : ""}</span>
+      <span>${o.unit}${o.smooth ? ", 7-day average" : ""}${range ? " · shaded = " + o.bandLab : ""}</span>
       <span>${fromYmd(ymd(new Date(x1))).toLocaleDateString(undefined, { month: "short", day: "numeric" })}</span>
     </div>`;
 }
@@ -5203,7 +5292,8 @@ const HIST_RANGES = [["3w", "3 weeks", 21], ["3m", "3 months", 91], ["1y", "1 ye
 const RANGE_SHORT = { "3w": "3 wk", "3m": "3 mo", "1y": "1 yr", all: "All" };
 const HIST_UI_KEY = "anvil.ui.hist";
 let histUI = (() => { try { return JSON.parse(localStorage.getItem(HIST_UI_KEY) || "{}") || {}; } catch (e) { return {}; } })();
-histUI = Object.assign({ actMode: "all", actRange: "3m", bodyMetric: "w", bodyRange: "3m" }, histUI);
+histUI = Object.assign({ actMode: "all", actRange: "3m", bodyMetric: "w", bodyRange: "3m",
+  actSmooth: false, bodySmooth: false, monMode: "all", exRange: "3m", exSmooth: false }, histUI);
 const saveHistUI = () => { try { localStorage.setItem(HIST_UI_KEY, JSON.stringify(histUI)); } catch (e) { /* per-device nicety */ } };
 /* A one-button switch: it says the mode it is in, and a tap moves on to the
    next one, wrapping round. An unknown current value reads as the first. */
@@ -5213,6 +5303,12 @@ function cyc(elId, opts, cur, onPick) {
   el.innerHTML = `<button class="on" data-k="${at[0]}" title="Tap for the next one"><span class="cycl">${at[1]}</span><span class="cyci">↻</span></button>`;
   el.firstChild.onclick = () => onPick(cycNext(opts.map(o => o[0]), at[0]));
 }
+// an on/off switch in the same corner style: "Smooth" with a little track and knob
+function tog(elId, label, on, onFlip) {
+  const el = $(elId);
+  el.innerHTML = `<button class="tog${on ? " on" : ""}" aria-pressed="${on}"><span class="tsw"></span>${label}</button>`;
+  el.firstChild.onclick = () => onFlip(!on);
+}
 // the first day a range covers; all time starts at the first log (or the first measurement)
 function rangeFrom(r, first) {
   const days = (HIST_RANGES.find(x => x[0] === r) || HIST_RANGES[1])[2];
@@ -5220,6 +5316,55 @@ function rangeFrom(r, first) {
   return first || ymd(addDays(midnight(), -90));
 }
 const HIST_COLORS = ["#3b82f6", "#f59e0b", "#10b981", "#ec4899", "#8b5cf6", "#06b6d4", "#ef4444", "#84cc16"];
+/* The year's months as bars, last year's as a faint ghost behind them. "All"
+   is every minute against the month's share of the week goals; the button
+   then steps through the goals one at a time, each in its own unit — hours or
+   km — against its own bronze. */
+function renderMonthBars() {
+  const goals = liveGoals();
+  const g = goals.find(x => x.id === histUI.monMode);
+  cyc("monMode", [["all", "All"]].concat(goals.map(x => [x.id, esc((x.ic ? x.ic + " " : "") + x.name)])), g ? g.id : "all",
+    k => { histUI.monMode = k; saveHistUI(); renderMonthBars(); });
+  const dist = !!g && g.metric === "dist";
+  // every value in seconds for time, km for distance, so one bar code draws both
+  const val = (y, m) => { const r = monthRange(y, m);
+    return !g ? rangeSecs(r.from, r.to) : goalSumBetween(g, DB.exercises, DB.logs, r.from, r.to) * (dist ? 1 : 60); };
+  const tgt = (y, m) => !g ? Math.round(monthGoalMin(y, m) * 60) : goalMonthTarget(g, y, m) * (dist ? 1 : 60);
+  const fmt = v => dist ? (Math.round(v * 10) / 10) + " km" : fmtH(v) + "h";
+  $("monTitle").textContent = dist ? "Monthly km" : "Monthly hours";
+  const mc = $("yrMonthChart"); mc.innerHTML = "";
+  $("prevYrLab").textContent = histYear - 1;
+  const cur = [], prev = [];
+  let max = dist ? 0.1 : 1;
+  for (let m = 0; m < 12; m++) {
+    const c = val(histYear, m), p = val(histYear - 1, m);
+    cur.push(c); prev.push(p);
+    if (c > max) max = c; if (p > max) max = p;
+  }
+  // the line is drawn at January's target, as it always was; a month's trophy uses its own
+  let mGoal = tgt(histYear, 0);
+  if (!(mGoal > 0)) for (let m = 0; m < 12 && !(mGoal > 0); m++) mGoal = tgt(histYear, m);
+  max = Math.max(max, mGoal);
+  cur.forEach((v, m) => {
+    const mt = tgt(histYear, m);
+    const won = mt > 0 && v >= mt;
+    const ph = prev[m] === 0 ? 0 : Math.max(2, prev[m] / max * 100);
+    const ch = v === 0 ? 2 : Math.max(4, v / max * 100);
+    const col = document.createElement("div"); col.className = "hcol";
+    col.innerHTML = `${won ? '<span class="htrophy">🏆</span>' : ""}`
+      + `<div class="barwrap">`
+      + `<div class="ghost" style="height:${ph}%" title="${MONTHS[m]} ${histYear - 1}: ${fmt(prev[m])}"></div>`
+      + `<div class="hbar${v === 0 ? " empty" : ""}" style="height:${ch}%" title="${MONTHS[m]} ${histYear}: ${fmt(v)}"></div>`
+      + `</div><div class="hlab">${MI[m]}</div>`;
+    mc.appendChild(col);
+  });
+  if (mGoal > 0 && mGoal <= max) {
+    const gl = document.createElement("div"); gl.className = "goalline";
+    gl.style.bottom = `calc(13px + ${mGoal / max} * (100% - 26px))`;
+    gl.innerHTML = `<span>goal ${dist ? fmt(mGoal) : Math.round(mGoal / 360) / 10 + "h"}</span>`;
+    mc.appendChild(gl);
+  }
+}
 /* Activity over the range. Up to three months it is drawn by day; a year or
    more by week, since 365 daily spikes read as noise. "All" is minutes against
    the daily (or weekly) share of the week's goal; the left switch then steps
@@ -5233,10 +5378,14 @@ function renderActivity() {
   cyc("actMode", [["all", "All"]].concat(goals.map(g => [g.id, esc((g.ic ? g.ic + " " : "") + g.name)])), g1 ? g1.id : "all",
     k => { histUI.actMode = k; saveHistUI(); renderActivity(); });
   cyc("actRange", HIST_RANGES.map(x => [x[0], RANGE_SHORT[x[0]]]), r, k => { histUI.actRange = k; saveHistUI(); renderActivity(); });
+  const sm = !!histUI.actSmooth;
+  tog("actSmooth", "Smooth", sm, v => { histUI.actSmooth = v; saveHistUI(); renderActivity(); });
   $("actTitle").textContent = { "3w": "Last 3 weeks", "3m": "Last 3 months", "1y": "Last year", all: "All time" }[r] || "Last 3 months";
   const tk = todayStr();
   const from = rangeFrom(r, firstLogDate());
-  const weekly = r === "1y" || r === "all";
+  // smoothing is a 7-day average, so it always works on days; unsmoothed, a
+  // year or more is summed by week instead
+  const weekly = !sm && (r === "1y" || r === "all");
   // the buckets: days, or Mondays from the week holding `from`
   const keys = [];
   if (weekly) for (let d = fromYmd(weekKeyOf(fromYmd(from))); ymd(d) <= tk; d = addDays(d, 7)) keys.push(ymd(d));
@@ -5272,6 +5421,7 @@ function renderActivity() {
     target = 0;
     if (!vals.some(v => v != null)) { $("chart90").innerHTML = `<div class="empty">This goal didn't exist yet in this range.</div>`; return; }
   }
+  if (sm) series.forEach(x => { x.vals = smoothSeries(x.vals, 3); });
   const W = 300, H = 100, n = keys.length;
   const all = series.flatMap(x => x.vals.filter(v => v != null)).concat((tline || []).filter(v => v != null));
   const top = Math.max(mode === "all" ? 1 : 0.1, target, ...all);
@@ -5299,13 +5449,14 @@ function renderActivity() {
     + (gy != null ? `<line x1="0" y1="${gy.toFixed(1)}" x2="${W}" y2="${gy.toFixed(1)}" stroke="#fbbf24" stroke-width="1.5" stroke-dasharray="4 3" vector-effect="non-scaling-stroke"/>` : "")
     + (tline ? path(tline).map(seg => `<polyline points="${seg.join(" ")}" fill="none" stroke="#fbbf24" stroke-width="1.5" stroke-dasharray="4 3" vector-effect="non-scaling-stroke"/>`).join("") : "")
     + `</svg>
-    <div class="bandlab" style="margin-top:4px"><span>${md(keys[0])}</span><span>${unit} ${weekly ? "a week" : "a day"}${
+    <div class="bandlab" style="margin-top:4px"><span>${md(keys[0])}</span><span>${unit} ${weekly ? "a week" : "a day"}${sm ? ", 7-day average" : ""}${
       mode === "goal" ? " · dashed = bronze" : ""}</span><span>${md(keys[n - 1])}</span></div>`;
 }
 // weight or waist over the range, healthy band shaded behind
 function renderBodyHist() {
   const m = histUI.bodyMetric, r = histUI.bodyRange;
   cyc("bodyMetric", [["w", "Weight"], ["ws", "Waist"]], m, k => { histUI.bodyMetric = k; saveHistUI(); renderBodyHist(); });
+  tog("bodySmooth", "Smooth", !!histUI.bodySmooth, v => { histUI.bodySmooth = v; saveHistUI(); renderBodyHist(); });
   cyc("bodyRange", HIST_RANGES.map(x => [x[0], RANGE_SHORT[x[0]]]), r, k => { histUI.bodyRange = k; saveHistUI(); renderBodyHist(); });
   const w = m !== "ws";
   const map = w ? DB.weights : DB.waists;
@@ -5313,9 +5464,9 @@ function renderBodyHist() {
   const from = r === "all" ? "" : rangeFrom(r);
   $("histBody").innerHTML = w
     ? measureChart(map, from, "", { band: healthyKgRange(DB.profile.heightCm), disp: toDisplayW, unit: wUnit(),
-        bandLab: "healthy BMI", what: "weigh-ins", label: "Weight over time" })
+        bandLab: "healthy BMI", what: "weigh-ins", label: "Weight over time", smooth: !!histUI.bodySmooth })
     : measureChart(map, from, "", { band: healthyWaistRange(DB.profile.heightCm), disp: toDisplayL, unit: lUnit(),
-        bandLab: "healthy waist", what: "waist measurements", label: "Waist over time" });
+        bandLab: "healthy waist", what: "waist measurements", label: "Waist over time", smooth: !!histUI.bodySmooth });
 }
 /* ---------- ACHIEVEMENTS + INSIGHTS ---------- */
 function renderBadges(elId, compact) {
@@ -5654,39 +5805,7 @@ function renderHistory() {
   else if (histYear < nowY) { const el = $("yrNote"); el.className = "pacenote behind"; el.textContent = `Fell short — ${fmtHM(ySecs / 60)} of ${fmtHM(goal)}`; }
   else paceNote("yrNote", ySecs / 60, goal * yFrac, "");
 
-  // monthly bars, with last year as a faint ghost
-  const mc = $("yrMonthChart"); mc.innerHTML = "";
-  $("prevYrLab").textContent = histYear - 1;
-  const cur = [], prev = [];
-  let max = 1;
-  for (let m = 0; m < 12; m++) {
-    const a = monthRange(histYear, m), b = monthRange(histYear - 1, m);
-    const c = rangeSecs(a.from, a.to), p = rangeSecs(b.from, b.to);
-    cur.push(c); prev.push(p);
-    if (c > max) max = c; if (p > max) max = p;
-  }
-  const mGoalSecs = Math.round(monthGoalMin(histYear, 0) * 60);
-  max = Math.max(max, mGoalSecs);
-  cur.forEach((v, m) => {
-    const won = mGoalSecs > 0 && v >= Math.round(monthGoalMin(histYear, m) * 60);
-    const ph = prev[m] === 0 ? 0 : Math.max(2, prev[m] / max * 100);
-    const ch = v === 0 ? 2 : Math.max(4, v / max * 100);
-    const col = document.createElement("div"); col.className = "hcol";
-    col.innerHTML = `${won ? '<span class="htrophy">🏆</span>' : ""}`
-      + `<div class="barwrap">`
-      + `<div class="ghost" style="height:${ph}%" title="${MONTHS[m]} ${histYear - 1}: ${fmtH(prev[m])}h"></div>`
-      + `<div class="hbar${v === 0 ? " empty" : ""}" style="height:${ch}%" title="${MONTHS[m]} ${histYear}: ${fmtH(v)}h"></div>`
-      + `</div><div class="hlab">${MI[m]}</div>`;
-    mc.appendChild(col);
-  });
-  if (mGoalSecs > 0 && mGoalSecs <= max) {
-    const gl = document.createElement("div"); gl.className = "goalline";
-    gl.style.bottom = (mGoalSecs / max * 100 * (1 - 13 / 150) + 13 / 150 * 100) + "%";
-    gl.style.bottom = `calc(13px + ${mGoalSecs / max} * (100% - 26px))`;
-    gl.innerHTML = `<span>goal ${Math.round(mGoalSecs / 360) / 10}h</span>`;
-    mc.appendChild(gl);
-  }
-
+  renderMonthBars();
   renderActivity();
   renderBodyHist();
 
@@ -6003,8 +6122,12 @@ function paintExTrack(e, mine) {
     </div>
 
     <div class="card">
-      <h2>Last 90 days</h2>
-      ${ex90Chart(e, mine)}
+      <h2 id="exChTitle">Last 3 months</h2>
+      <div class="ctrls">
+        <div class="segc" id="exSmooth"></div>
+        <div class="segc" id="exRange"></div>
+      </div>
+      <div id="exChart"></div>
     </div>
 
     <div class="card">
@@ -6039,6 +6162,7 @@ function paintExTrack(e, mine) {
           }).join("")
         : `<div class="empty">No sessions yet.</div>`}</div>
     </div>`;
+  renderExChart(e, mine);
   renderExCal(e, mine);
   $("evCalPrev").onclick = () => { exCalMonth.setMonth(exCalMonth.getMonth() - 1); renderExCal(e, mine); };
   $("evCalNext").onclick = () => { exCalMonth.setMonth(exCalMonth.getMonth() + 1); renderExCal(e, mine); };
@@ -6079,33 +6203,52 @@ function renderExCal(e, mine) {
     : `Nothing this month.`;
 }
 /* The same trace History draws for everything, narrowed to one exercise and
-   counted in that exercise's own metric. Ninety days is the window where a
-   habit is visible: long enough to show a fortnight off, short enough that a
-   single session still moves the line. */
-function ex90Chart(e, mine) {
-  const days = exDaily(e, mine, 90);
+   counted in that exercise's own metric, over the same four ranges. Empty days
+   are drawn, not skipped — a fortnight off is the most important thing the line
+   can show. A year or more is summed by week unless Smooth is on; smoothing is a
+   7-day average (3 days either side, fewer at the ends), so it works on days. */
+function renderExChart(e, mine) {
+  const r = histUI.exRange, sm = !!histUI.exSmooth;
+  const again = () => { saveHistUI(); renderExChart(e, mine); };
+  tog("exSmooth", "Smooth", sm, v => { histUI.exSmooth = v; again(); });
+  cyc("exRange", HIST_RANGES.map(x => [x[0], RANGE_SHORT[x[0]]]), r, k => { histUI.exRange = k; again(); });
+  $("exChTitle").textContent = { "3w": "Last 3 weeks", "3m": "Last 3 months", "1y": "Last year", all: "All time" }[r] || "Last 3 months";
   const m = EX_METRICS[exMetricKey(e)];
-  if (!days.some(d => d.val > 0)) return `<div class="empty">Nothing in the last 90 days.</div>`;
-  const W = 300, H = 100, n = days.length, max = Math.max(...days.map(d => d.val));
-  const xy = days.map((d, i) => [(i / (n - 1)) * W, H - (d.val / max) * H]);
-  const line = xy.map(p => p[0].toFixed(1) + "," + p[1].toFixed(1)).join(" ");
-  let grid = "";
-  for (let i = 0; i < n; i++) {
-    const d = fromYmd(days[i].date), x = ((i / (n - 1)) * W).toFixed(1);
-    if (d.getDate() === 1) grid += `<line x1="${x}" y1="0" x2="${x}" y2="${H}" stroke="#9aa3b2" stroke-width="1" opacity=".4" vector-effect="non-scaling-stroke"/>`;
-    else if (d.getDay() === 1) grid += `<line x1="${x}" y1="0" x2="${x}" y2="${H}" stroke="#9aa3b2" stroke-width="1" opacity=".12" vector-effect="non-scaling-stroke"/>`;
+  const first = mine.reduce((a, l) => !a || l.date < a ? l.date : a, "");
+  const span = (HIST_RANGES.find(x => x[0] === r) || HIST_RANGES[1])[2]
+    || (first ? Math.round((midnight() - fromYmd(first)) / 86400000) + 1 : 90);
+  const days = exDaily(e, mine, Math.max(2, span));
+  const el = $("exChart");
+  if (!days.some(d => d.val > 0)) { el.innerHTML = `<div class="empty">Nothing in this range.</div>`; return; }
+  const weekly = !sm && (r === "1y" || r === "all");
+  let pts = days;
+  if (weekly) {
+    const by = {};
+    days.forEach(d => { const k = weekKeyOf(fromYmd(d.date)); (by[k] || (by[k] = { date: k, val: 0 })).val += d.val; });
+    pts = Object.values(by).sort((x, y) => x.date < y.date ? -1 : 1);
   }
-  const done = days.filter(d => d.val > 0);
-  return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" style="width:100%;height:110px;display:block"
-      role="img" aria-label="${esc(m.fmt(max))} on the biggest day, 90 days shown">${grid}
+  let vals = pts.map(d => d.val);
+  if (sm) vals = smoothSeries(vals, 3);
+  if (vals.length < 2) { el.innerHTML = `<div class="empty">Not enough history for this range yet.</div>`; return; }
+  const W = 300, H = 100, n = vals.length, max = Math.max(...vals) || 1;
+  const line = vals.map((v, i) => ((i / (n - 1)) * W).toFixed(1) + "," + (H - (v / max) * H).toFixed(1)).join(" ");
+  let grid = "";
+  pts.forEach((p, i) => {
+    const d = fromYmd(p.date), x = ((i / (n - 1)) * W).toFixed(1);
+    const strong = weekly ? d.getDate() <= 7 && (r !== "all" || d.getMonth() === 0) : d.getDate() === 1;
+    if (strong) grid += `<line x1="${x}" y1="0" x2="${x}" y2="${H}" stroke="#9aa3b2" stroke-width="1" opacity=".4" vector-effect="non-scaling-stroke"/>`;
+    else if (!weekly && n <= 120 && d.getDay() === 1) grid += `<line x1="${x}" y1="0" x2="${x}" y2="${H}" stroke="#9aa3b2" stroke-width="1" opacity=".12" vector-effect="non-scaling-stroke"/>`;
+  });
+  const done = days.filter(d => d.val > 0).length;
+  const md = k => fromYmd(k).toLocaleDateString(undefined, r === "all" ? { month: "short", year: "numeric" } : { month: "short", day: "numeric" });
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" style="width:100%;height:110px;display:block"
+      role="img" aria-label="${esc($("exChTitle").textContent)}">${grid}
       <polygon points="0,${H} ${line} ${W},${H}" fill="var(--accent)" opacity=".15"/>
       <polyline points="${line}" fill="none" stroke="var(--accent)" stroke-width="2"
         stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/></svg>
-    <div class="bandlab" style="margin-top:4px"><span>90 days ago</span>
-      <span>${esc(m.fmt(max))} biggest day</span><span>today</span></div>
-    <div class="hint" style="margin-bottom:0">Done on ${done.length} of the last 90 days · faint
-      verticals mark Mondays, solid ones the 1st. Empty days are drawn, not skipped — the gaps
-      are the point.</div>`;
+    <div class="bandlab" style="margin-top:4px"><span>${md(pts[0].date)}</span>
+      <span>${esc(m.fmt(max))} ${weekly ? "best week" : sm ? "peak, 7-day average" : "biggest day"}</span><span>${md(pts[n - 1].date)}</span></div>
+    <div class="hint" style="margin-bottom:0">Done on ${done} of these ${days.length} days.</div>`;
 }
 
 /* ---- tab 3: the setup ----
